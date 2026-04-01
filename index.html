@@ -1,0 +1,439 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Pygame Ball Bouncing Game</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            background-color: #f9f9f9;
+            padding: 20px;
+        }
+        h1 {
+            color: #333;
+        }
+        a {
+            color: #0077cc;
+            text-decoration: none;
+        }
+        a:hover {
+            text-decoration: underline;
+        }
+        pre {
+            background-color: #272822;
+            color: #f8f8f2;
+            padding: 15px;
+            border-radius: 5px;
+            overflow-x: auto;
+        }
+        code {
+            font-family: "Courier New", monospace;
+        }
+    </style>
+</head>
+<body>
+    <h1>Run on Trinket: <a href="https://trinket.io/pygame" target="_blank">https://trinket.io/pygame</a></h1>
+    <pre><code>
+import pygame
+import sys
+import os
+import random
+import threading
+import requests
+import json
+import time
+
+pygame.init()
+
+ROWS, COLS = 10, 10
+BLOCK_SIZE = 40
+WIDTH, HEIGHT = COLS * BLOCK_SIZE, ROWS * BLOCK_SIZE
+TOP_MARGIN = 40
+
+screen = pygame.display.set_mode((WIDTH, HEIGHT + TOP_MARGIN))
+pygame.display.set_caption("Falling Blocks")
+clock = pygame.time.Clock()
+
+COLOURS = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0)]
+
+locked = {}
+score = 0
+
+def draw_grid():
+    for row in range(ROWS):
+        for col in range(COLS):
+            pygame.draw.rect(screen, (40, 40, 40),
+                             (col * BLOCK_SIZE, row * BLOCK_SIZE + TOP_MARGIN,
+                              BLOCK_SIZE, BLOCK_SIZE), 1)
+
+    for (x, y), colour in locked.items():
+        pygame.draw.rect(screen, colour,
+                         (x * BLOCK_SIZE, y * BLOCK_SIZE + TOP_MARGIN,
+                          BLOCK_SIZE, BLOCK_SIZE))
+        pygame.draw.rect(screen, (30, 30, 30),
+                         (x * BLOCK_SIZE, y * BLOCK_SIZE + TOP_MARGIN,
+                          BLOCK_SIZE, BLOCK_SIZE), 1)
+
+def generate_shape():
+    num_blocks = random.randint(1, 4)
+    colour = random.choice(COLOURS)
+    shape = [(0, 0)]
+    visited = set(shape)
+
+    while len(shape) < num_blocks:
+        bx, by = random.choice(shape)
+        dx, dy = random.choice([(1,0),(-1,0),(0,1),(0,-1)])
+        new_block = (bx + dx, by + dy)
+
+        if new_block not in visited and -2 <= new_block[0] <= 2 and -2 <= new_block[1] <= 2:
+            visited.add(new_block)
+            shape.append(new_block)
+
+    return shape, colour
+
+def draw_shape(shape, colour, pos):
+    for dx, dy in shape:
+        x = pos[0] + dx
+        y = pos[1] + dy
+        pygame.draw.rect(screen, colour,
+                         (x * BLOCK_SIZE, y * BLOCK_SIZE + TOP_MARGIN, BLOCK_SIZE, BLOCK_SIZE))
+
+def is_valid(pos, shape):
+    for dx, dy in shape:
+        x = pos[0] + dx
+        y = pos[1] + dy
+        if x < 0 or x >= COLS or y >= ROWS:
+            return False
+        if (x, y) in locked:
+            return False
+    return True
+
+def lock_shape(pos, shape, colour):
+    for dx, dy in shape:
+        x = pos[0] + dx
+        y = pos[1] + dy
+        locked[(x, y)] = colour
+
+# Joystick Globals
+joystick_x, joystick_y = 3037, 3051
+url = "https://wizklub.com/api/secured/wiziot-poll-request/"
+headers = {
+    "Api-Access-Key": "VWMtdFdkTlVNZVYxTXVpWUNZUlI=",
+    "Api-Secret-Key": "Rkg2Y3lpTFJINjVScExKMlBNMF9KenNSeDZVY1Nsa2RDQQ==",
+    "Content-Type": "application/json"
+}
+
+payload_start = json.dumps({"mode": "WRITE", "device_id": "madugundu_IoT_device", "source": "API", "api": "sensor", "sensor": "joystick", "state": "start"})
+requests.request("POST", url, headers=headers, data=payload_start)
+
+def read_joystick():
+    global joystick_x, joystick_y
+    payload = json.dumps({
+        "mode": "READ",
+        "device_id": "madugundu_IoT_device",
+        "source": "API",
+        "api": "sensor",
+        "sensor": "joystick"
+    })
+    while True:
+        try:
+            response = requests.request("POST",url, headers=headers, data=payload)
+            data = response.json()
+            joystick_x = data["response"]["worker_response"]["iot"]["value"]["x"]
+            joystick_y = data["response"]["worker_response"]["iot"]["value"]["y"]
+            print(f"Joystick X: {joystick_x}, Y: {joystick_y}")  
+        except Exception as e:
+            print("Error reading joystick:", e)
+        time.sleep(0.05)
+
+joystick_thread = threading.Thread(target=read_joystick, daemon=True)
+joystick_thread.start()
+
+def clear_lines(locked):
+    rows_to_clear = []
+
+    # Step 1: Find full rows
+    for y in range(ROWS):
+        full = True
+        for x in range(COLS):
+            if (x, y) not in locked:
+                full = False
+                break
+        if full:
+            rows_to_clear.append(y)
+
+    if not rows_to_clear:
+        return locked, 0
+
+    # Step 2: Delete all blocks in those rows
+    for y in rows_to_clear:
+        for x in range(COLS):
+            del locked[(x, y)]
+
+    # Step 3: Move all blocks above downward
+    new_locked = {}
+    for (x, y), colour in locked.items():
+        move_down = 0
+        for cleared_y in rows_to_clear:
+            if y < cleared_y:
+                move_down += 1
+
+        new_locked[(x, y + move_down)] = colour
+
+    return new_locked, len(rows_to_clear)
+
+
+high_score_file = "highscore.txt"
+
+def load_high_score():
+    if os.path.exists(high_score_file):
+        with open(high_score_file, 'r') as f:
+            return int(f.read())
+    return 0
+
+def save_high_score(score):
+    with open(high_score_file, 'w') as f:
+        f.write(str(score))
+
+high_score = load_high_score()
+
+def show_game_over(score, high_score):
+    font = pygame.font.SysFont("Arial", 50)
+    game_over_text = font.render("GAME OVER", True, (255, 255, 0))
+    score_text = font.render(f"Score: {score}", True, (255, 255, 255))
+    high_score_text = font.render(f"High Score: {high_score}", True, (255, 255, 255))
+    screen.blit(game_over_text, ((WIDTH - game_over_text.get_width()) // 2, HEIGHT // 3))
+    screen.blit(score_text, ((WIDTH - score_text.get_width()) // 2, HEIGHT // 2))
+    screen.blit(high_score_text, ((WIDTH - high_score_text.get_width()) // 2, HEIGHT // 1.5))
+    pygame.display.update()
+    pygame.time.wait(3000)
+
+current_shape, current_colour = generate_shape()
+current_pos = [COLS // 2, 0]
+
+fall_time = 0
+fall_speed = 0.5
+move_cooldown = 0
+
+running = True
+while running:
+    dt = clock.tick(10) / 1000.0
+    fall_time += dt
+    move_cooldown += dt
+
+    screen.fill((0, 0, 0))
+    draw_shape(current_shape, current_colour, current_pos)
+    draw_grid()
+
+    if fall_time > fall_speed:
+        fall_time = 0
+        new_pos = [current_pos[0], current_pos[1] + 1]
+        if is_valid(new_pos, current_shape):
+            current_pos = new_pos
+        else:
+            lock_shape(current_pos, current_shape, current_colour)
+            locked, cleared = clear_lines(locked)
+            score += cleared * 10
+
+            if any(y == 0 for (x, y) in locked):
+                if score > high_score:
+                    save_high_score(score)
+                show_game_over(score, max(score, high_score))
+                running = False
+                continue
+
+            current_shape, current_colour = generate_shape()
+            current_pos = [COLS // 2, 0]
+
+    # Joystick control
+    if move_cooldown > 0.1:
+        move_cooldown = 0
+        new_pos = current_pos[:]
+
+        if joystick_y < 1000:
+            new_pos[0] += 1
+        elif joystick_y > 4000:
+            new_pos[0] -= 1
+        elif joystick_x < 1000:
+            new_pos[1] += 1
+
+        if is_valid(new_pos, current_shape):
+            current_pos = new_pos
+
+    for event in pygame.event.get():
+        if event.type == pygame.QUIT:
+            running = False
+
+    font = pygame.font.SysFont(None, 36)
+    screen.blit(font.render(f"Score: {score}", True, (255, 255, 255)), (10, 5))
+    screen.blit(font.render(f"High Score: {high_score}", True, (255, 255, 255)), (210, 5))
+    pygame.display.update()
+
+pygame.quit()
+    </code></pre>
+
+    <pre><code>
+import pygame
+import os
+import random
+
+pygame.init()
+
+# Constants
+ROWS, COLS = 10, 10
+BLOCK_SIZE = 40
+WIDTH, HEIGHT = COLS * BLOCK_SIZE, ROWS * BLOCK_SIZE
+TOP_MARGIN = 40
+screen = pygame.display.set_mode((WIDTH, HEIGHT + TOP_MARGIN))
+pygame.display.set_caption("Falling Blocks")
+clock = pygame.time.Clock()
+COLOURS = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0)]
+
+# Score Handling
+high_score_file = "highscore.txt"
+def load_high_score():
+    if os.path.exists(high_score_file):
+        with open(high_score_file, 'r') as f:
+            return int(f.read())
+    return 0
+
+def save_high_score(score):
+    with open(high_score_file, 'w') as f:
+        f.write(str(score))
+
+def show_game_over(score, high_score):
+    font = pygame.font.SysFont("Arial", 50)
+    game_over = font.render("GAME OVER", True, (255, 255, 0))
+    score_text = font.render(f"Score: {score}", True, (255, 255, 255))
+    high_text = font.render(f"High Score: {high_score}", True, (255, 255, 255))
+    screen.blit(game_over, ((WIDTH - game_over.get_width()) // 2, HEIGHT // 3))
+    screen.blit(score_text, ((WIDTH - score_text.get_width()) // 2, HEIGHT // 2))
+    screen.blit(high_text, ((WIDTH - high_text.get_width()) // 2, HEIGHT // 1.5))
+    pygame.display.update()
+    pygame.time.wait(3000)
+
+def generate_shape():
+    num_blocks = random.randint(1, 4)
+    colour = random.choice(COLOURS)
+    shape = [(0, 0)]
+    visited = set(shape)
+    while len(shape) < num_blocks:
+        bx, by = random.choice(shape)
+        direction = random.choice([(1, 0), (-1, 0), (0, 1), (0, -1)])
+        new_block = (bx + direction[0], by + direction[1])
+        if new_block not in visited and -2 <= new_block[0] <= 2 and -2 <= new_block[1] <= 2:
+            visited.add(new_block)
+            shape.append(new_block)
+    return shape, colour
+
+def draw_shape(shape, colour, pos):
+    for dx, dy in shape:
+        x = pos[0] + dx
+        y = pos[1] + dy
+        if 0 <= x < COLS and 0 <= y < ROWS:
+            pygame.draw.rect(screen, colour, (x * BLOCK_SIZE, y * BLOCK_SIZE + TOP_MARGIN, BLOCK_SIZE, BLOCK_SIZE))
+
+def is_valid(pos, shape, locked):
+    for dx, dy in shape:
+        x = pos[0] + dx
+        y = pos[1] + dy
+        if x < 0 or x >= COLS or y >= ROWS or (x, y) in locked:
+            return False
+    return True
+
+def draw_grid(locked):
+    for row in range(ROWS):
+        for col in range(COLS):
+            pygame.draw.rect(screen, (40, 40, 40), (col * BLOCK_SIZE, row * BLOCK_SIZE + TOP_MARGIN, BLOCK_SIZE, BLOCK_SIZE), 1)
+    for (x, y), colour in locked.items():
+        pygame.draw.rect(screen, colour, (x * BLOCK_SIZE, y * BLOCK_SIZE + TOP_MARGIN, BLOCK_SIZE, BLOCK_SIZE))
+    for x in range(COLS):
+        pygame.draw.line(screen, (60, 60, 60), (x * BLOCK_SIZE, TOP_MARGIN), (x * BLOCK_SIZE, HEIGHT + TOP_MARGIN))
+    for y in range(ROWS):
+        pygame.draw.line(screen, (60, 60, 60), (0, y * BLOCK_SIZE + TOP_MARGIN), (WIDTH, y * BLOCK_SIZE + TOP_MARGIN))
+
+def lock_shape(pos, shape, colour, locked):
+    for dx, dy in shape:
+        x = pos[0] + dx
+        y = pos[1] + dy
+        if 0 <= x < COLS and 0 <= y < ROWS:
+            locked[(x, y)] = colour
+
+def clear_lines(locked):
+    rows_to_clear = []
+    for y in range(ROWS):
+        if all((x, y) in locked for x in range(COLS)):
+            rows_to_clear.append(y)
+    for y in rows_to_clear:
+        for x in range(COLS):
+            del locked[(x, y)]
+    for y in sorted(rows_to_clear):
+        for (x, y_above) in sorted(list(locked.keys()), key=lambda p: -p[1]):
+            if y_above < y:
+                locked[(x, y_above + 1)] = locked.pop((x, y_above))
+    return locked, len(rows_to_clear)
+
+# Game State
+locked = {}
+score = 0
+high_score = load_high_score()
+current_shape, current_colour = generate_shape()
+current_pos = [COLS // 2, 0]
+
+fall_time = 0
+fall_speed = 0.5
+
+running = True
+while running:
+    dt = clock.tick(30) / 1000.0
+    fall_time += dt
+
+    screen.fill((0, 0, 0))
+    draw_shape(current_shape, current_colour, current_pos)
+    draw_grid(locked)
+
+    if fall_time > fall_speed:
+        fall_time = 0
+        new_pos = [current_pos[0], current_pos[1] + 1]
+        if is_valid(new_pos, current_shape, locked):
+            current_pos = new_pos
+        else:
+            lock_shape(current_pos, current_shape, current_colour, locked)
+            locked, cleared = clear_lines(locked)
+            score += cleared * 10
+            if any(y == 0 for (x, y) in locked):
+                if score > high_score:
+                    save_high_score(score)
+                show_game_over(score, max(score, high_score))
+                running = False
+                continue
+            current_shape, current_colour = generate_shape()
+            current_pos = [COLS // 2, 0]
+
+    for event in pygame.event.get():
+        if event.type == pygame.QUIT:
+            running = False
+        elif event.type == pygame.KEYDOWN:
+            new_pos = current_pos[:]
+            if event.key == pygame.K_RIGHT:
+                new_pos[0] += 1
+            elif event.key == pygame.K_LEFT:
+                new_pos[0] -= 1
+            elif event.key == pygame.K_DOWN:
+                new_pos[1] += 1
+
+            if is_valid(new_pos, current_shape, locked):
+                current_pos = new_pos
+
+    # Score display
+    font = pygame.font.SysFont(None, 36)
+    screen.blit(font.render(f"Score: {score}", True, (255, 255, 255)), (10, 5))
+    screen.blit(font.render(f"High Score: {high_score}", True, (255, 255, 255)), (210, 5))
+    pygame.display.update()
+
+pygame.quit()
+
+    </code></pre>
+</body>
+</html>
